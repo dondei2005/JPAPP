@@ -197,7 +197,14 @@
   // 意思相同或重疊的字不能當干擾選項（例如「危險」對應危ない／危険）
   function meanParts(m){ return m.replace(/（[^）]*）/g,"").split(/[、，,]/).map(s=>s.trim()).filter(Boolean); }
   function meanOverlap(a,b){ const pa=meanParts(a), pb=meanParts(b); return pa.some(x=>pb.includes(x)); }
-  function vocabTypes(it){ return hasKanji(it.w) ? ["read","read","write","mean","rev"] : ["mean","rev"]; }
+  // N3 回顧出簡單題型（讀音、意思、中翻日），不出漢字寫法
+  function vocabTypes(it){
+    if(it.level==="N3") return hasKanji(it.w) ? ["read","read","mean","rev"] : ["mean","rev"];
+    return hasKanji(it.w) ? ["read","read","write","mean","rev"] : ["mean","rev"];
+  }
+  const VOCAB_N3 = VOCAB.filter(x=>x.level==="N3");
+  // 干擾選項來源：N3 題目只從 N3 單字裡挑，避免冒出還沒學的 N2 字
+  const distPool = it => it.level==="N3" ? VOCAB_N3 : VOCAB;
   function makeQ(id, opt){
     opt = opt || {};
     const it = ITEMS[id];
@@ -212,7 +219,7 @@
       cands = shuffle(readingVariants(it.w,it.r)).slice(0,3);
       if(cands.length<3){
         // 不夠 3 個時，補同詞性、長度相近、而且開頭或結尾相同的讀音（例如動詞都以う段結尾），比較不會一眼看穿
-        const others = [...new Set(VOCAB.filter(x=>x.r!==it.r && x.pos===it.pos && Math.abs(x.r.length-it.r.length)<=1)
+        const others = [...new Set(distPool(it).filter(x=>x.r!==it.r && x.pos===it.pos && Math.abs(x.r.length-it.r.length)<=1)
           .map(x=>({r:x.r, s:(x.r[0]===it.r[0]?2:0)+(x.r.slice(-1)===it.r.slice(-1)?1:0)+Math.random()*2}))
           .sort((a,b)=>b.s-a.s).map(o=>o.r))];
         cands = cands.concat(others.filter(x=>!cands.includes(x)).slice(0,3-cands.length));
@@ -225,10 +232,10 @@
         .sort((a,b)=>b.s-a.s).slice(0,3).map(o=>o.w);
     } else if(type==="mean"){
       prompt = it.w; sub = "意思是？"; answer = it.m;
-      cands = shuffle([...new Set(VOCAB.filter(x=>x.pos===it.pos && !meanOverlap(x.m,it.m)).map(x=>x.m))]).slice(0,3);
+      cands = shuffle([...new Set(distPool(it).filter(x=>x.pos===it.pos && !meanOverlap(x.m,it.m)).map(x=>x.m))]).slice(0,3);
     } else {
       prompt = it.m; sub = "日文是？"; answer = it.w;
-      cands = shuffle(VOCAB.filter(x=>x.pos===it.pos && x.w!==it.w && !meanOverlap(x.m,it.m)).map(x=>x.w)).slice(0,3);
+      cands = shuffle(distPool(it).filter(x=>x.pos===it.pos && x.w!==it.w && !meanOverlap(x.m,it.m)).map(x=>x.w)).slice(0,3);
     }
     return {id, kind:"v", type, prompt, sub, options:shuffle([answer,...cands]), answer, isNew:!!opt.isNew, rv:opt.rv||null};
   }
@@ -248,8 +255,15 @@
     startRound(unseenFirst(u.ids).slice(0,20).map(id=>makeQ(id,{isNew:!(rec(id).n>0)})), "unit:"+key);
   }
   function startMixed(kind){
-    const ids = Object.keys(ITEMS).filter(id=>ITEMS[id].kind===kind && rec(id).n>0);
+    const ids = Object.keys(ITEMS).filter(id=>(kind==="n3" ? ITEMS[id].level==="N3" : ITEMS[id].kind===kind) && rec(id).n>0);
     startRound(shuffle(ids).slice(0,20).map(id=>makeQ(id)), "mix:"+kind);
+  }
+  const n3Ids = kind => Object.keys(ITEMS).filter(id=>ITEMS[id].level==="N3" && ITEMS[id].kind===kind);
+  // N3 快速小測：單字 7 題（只考讀音、意思）＋文法 3 題，沒做過的優先，不跳學習卡
+  function startN3Quick(){
+    const qs = unseenFirst(n3Ids("v")).slice(0,7).map(id=>makeQ(id,{types:["read","mean"]}))
+      .concat(unseenFirst(n3Ids("g")).slice(0,3).map(id=>makeQ(id)));
+    startRound(shuffle(qs), "n3quick");
   }
   function dueIds(){ const t=todayStr(); return Object.keys(ITEMS).filter(id=>{ const r=rec(id); return r.n>0 && r.due && r.due<=t; }); }
   function newIds(kind, n){
@@ -308,7 +322,7 @@
       }
       state.last = entry; save("last", entry);
     }
-    const back = state.mode.startsWith("wrong") ? "wrong" : state.mode.startsWith("unit:g") || state.mode==="mix:g" ? "grammar" : state.mode.startsWith("unit:v") || state.mode==="mix:v" ? "vocab" : "today";
+    const back = state.mode.startsWith("wrong") ? "wrong" : (state.mode==="n3quick" || state.mode==="mix:n3" || /^unit:[vg]3-/.test(state.mode)) ? "n3" : state.mode.startsWith("unit:g")|| state.mode==="mix:g" ? "grammar" : state.mode.startsWith("unit:v") || state.mode==="mix:v" ? "vocab" : "today";
     state.pool = []; state.idx = 0; state.sel = null; state.shown = false;
     persistQuiz(); state.tab = back; save("tab", back);
   }
@@ -402,7 +416,7 @@
   }
   function renderNav(){
     const wc = Object.keys(ITEMS).filter(id=>rec(id).wc>0 && !rec(id).m).length;
-    const tabs = [["today","☀","今日"],["vocab","字","單字"],["grammar","文","文法"],["wrong","★","錯題本"],["overview","◆","總覽"],["settings","⚙","設定"]];
+    const tabs = [["today","☀","今日"],["n3","③","N3回顧"],["vocab","字","單字"],["grammar","文","文法"],["wrong","★","錯題本"],["overview","◆","總覽"],["settings","⚙","設定"]];
     const cur = state.tab==="quiz" ? "" : state.tab;
     return `<nav class="nav">${tabs.map(([k,ic,l])=>`<button class="nav-btn ${cur===k?"active":""}" data-act="tab" data-arg="${k}"><span class="nav-icon">${ic}${k==="wrong"&&wc?`<span class="nav-badge">${wc}</span>`:""}</span><span>${l}</span></button>`).join("")}</nav>`;
   }
@@ -411,8 +425,9 @@
       ? `<div class="card accent">有一輪練習還沒做完（第 ${state.idx+1} / ${state.pool.length} 題）<button class="primary-btn" data-act="tab" data-arg="quiz" style="margin-top:8px;">繼續作答</button></div>` : "";
     switch(state.tab){
       case "quiz": return renderQuiz();
-      case "vocab": return resume + renderUnits("v");
-      case "grammar": return resume + renderUnits("g");
+      case "n3": return resume + renderN3();
+      case "vocab": return resume + renderUnits("v","N2");
+      case "grammar": return resume + renderUnits("g","N2");
       case "wrong": return resume + renderWrong();
       case "overview": return resume + renderOverview();
       case "settings": return renderSettings();
@@ -469,20 +484,41 @@
     const v = d.vt?d.vc/d.vt:0, g = d.gt?d.gc/d.gt:0;
     const tip = x => x>=0.8 ? "還記得不少" : x>=0.6 ? "忘了一部分" : "忘得比較多";
     let s = `單字${tip(v)}、文法${tip(g)}。`;
-    if(v<0.8) s += "先把「N3複習」三個單字單元刷完再全力衝 N2。";
+    if(v<0.8) s += "先到「N3回顧」分頁把單字單元刷完，再全力衝 N2。";
     else s += "N3 單字底子還在，可以把每日新單字調高，盡快進入 N2。";
-    if(g<0.8) s += "文法建議先刷「N3文法複習」單元。";
+    if(g<0.8) s += "文法建議先刷「N3回顧」分頁的文法單元。";
     return s;
   }
 
-  function renderUnits(kind){
-    const units = UNITS.filter(u=>u.kind===kind).map((u,i)=>({...u, order:i, prog:progOf(u.ids)}));
+  function renderN3(){
+    const vIds = n3Ids("v"), gIds = n3Ids("g");
+    const vP = progOf(vIds), gP = progOf(gIds), aP = progOf(vIds.concat(gIds));
+    const st = accStatus(aP.acc);
+    return `
+      <div class="section-title">N3 回顧</div>
+      <div class="section-desc">衝 N2 之前先把 N3 找回來。這裡只出簡單題型：單字考讀音、意思、中翻日（不考漢字寫法），文法考句子填空；選項也只從 N3 範圍出。答錯的題目一樣會進錯題本。</div>
+      <div class="card" style="display:flex;justify-content:space-around;">${svgRing(aP.cov,"#5B6B82","N3 刷題率")}${svgRing(aP.acc,st.color,"N3 正確率")}</div>
+      <button class="primary-btn green" data-act="n3quick">⚡ N3 快速小測（10 題，約 3 分鐘）</button>
+      ${aP.seen>0 ? `<button class="primary-btn gray" data-act="mix" data-arg="n3">🎲 已學過的 N3 隨機 20 題</button>` : ""}
+      <div class="ov-card">${ovRow("N3", `單字 ${vP.total} 個（已學 ${vP.seen}）`, vP)}${ovRow("N3", `文法 ${gP.total} 個（已學 ${gP.seen}）`, gP)}</div>
+      <div class="section-title" style="margin-top:14px;">N3 單字單元</div>
+      ${unitList("v","N3")}
+      <div class="section-title" style="margin-top:14px;">N3 文法單元</div>
+      ${unitList("g","N3")}`;
+  }
+  function renderUnits(kind, level){
+    const units = UNITS.filter(u=>u.kind===kind && (!level || u.level===level)).map(u=>({prog:progOf(u.ids)}));
     const learnedN = units.reduce((s,u)=>s+u.prog.seen,0), totalN = units.reduce((s,u)=>s+u.prog.total,0);
     const name = kind==="v" ? "單字" : "文法";
     return `
-      <div class="section-title">${name}</div>
-      <div class="section-desc">每個單元按「▶ 練習」一輪 20 題，沒學過的優先出；第一次出現的${name}會先給你看${kind==="v"?"讀音和意思（可聽發音）":"句型說明和例句"}再作答。已學 ${learnedN} / ${totalN}。</div>
+      <div class="section-title">${level||""} ${name}</div>
+      <div class="section-desc">每個單元按「▶ 練習」一輪 20 題，沒學過的優先出；第一次出現的${name}會先給你看${kind==="v"?"讀音和意思（可聽發音）":"句型說明和例句"}再作答。已學 ${learnedN} / ${totalN}。${level==="N2"?`N3 的${name}單元在「N3回顧」分頁。`:""}</div>
       ${learnedN>0 ? `<button class="primary-btn gray" data-act="mix" data-arg="${kind}">🎲 已學過的${name}隨機 20 題</button>` : ""}
+      ${unitList(kind, level)}`;
+  }
+  function unitList(kind, level){
+    const units = UNITS.filter(u=>u.kind===kind && (!level || u.level===level)).map((u,i)=>({...u, order:i, prog:progOf(u.ids)}));
+    return `
       <div class="ov-card">
         ${units.map(u=>{
           const open = state.openUnit===u.key;
@@ -520,6 +556,8 @@
     if(m.startsWith("unit:")) return unitLabel(m.slice(5));
     if(m==="mix:v") return "單字隨機";
     if(m==="mix:g") return "文法隨機";
+    if(m==="mix:n3") return "N3 隨機";
+    if(m==="n3quick") return "N3 快速小測";
     if(m.startsWith("wrongunit:")) return unitLabel(m.slice(10))+" 錯題加強";
     if(m==="wrongmix") return "全單元錯題隨機";
     if(m==="wronglearned") return "已學會抽考";
@@ -702,6 +740,7 @@
       case "today": startToday(); return;
       case "unit": startUnit(arg); return;
       case "mix": startMixed(arg); return;
+      case "n3quick": startN3Quick(); return;
       case "open": state.openUnit = state.openUnit===arg ? null : arg; break;
       case "ovsort": state.ovSort = arg; break;
       case "wsort": state.wrongSort = arg; break;
