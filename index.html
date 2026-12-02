@@ -7,6 +7,7 @@
 <title>日語N2合格計畫</title>
 <script src="./vocab.js"></script>
 <script src="./grammar.js"></script>
+<script src="./kanji.js"></script>
 </head>
 <body>
 <div id="app"></div>
@@ -175,6 +176,24 @@
   const LONG_O = "おこそとのほもよろごぞどぼぽょゅ";
   const SOKU_NEXT = "かきくけこさしすせそたちつてとぱぴぷぺぽ";
   function okuriLen(w,r){ let k=0; while(k<w.length && k<r.length && w[w.length-1-k]===r[r.length-1-k] && !hasKanji(w[w.length-1-k])) k++; return k; }
+  // 漢字讀法表（kanji.js）：漢字＋假名詞的讀音陷阱——把某個漢字換成它的其他讀法（正しい→せいしい、思わず→しわず）
+  const KREAD = {};
+  String(window.JP_KANJI||"").trim().split("\n").forEach(line=>{ const [k,rs] = line.split("|"); if(k && rs) KREAD[k.trim()] = rs.split(",").map(s=>s.trim()).filter(Boolean); });
+  function kanjiAltVariants(w,r){
+    if(!hasKanji(w) || [...w].every(hasKanji)) return [];
+    const segs = w.match(/[一-鿿々]+|[^一-鿿々]+/g);
+    const re = new RegExp("^"+segs.map(s=>hasKanji(s[0]) ? "(.+?)" : s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("")+"$");
+    const m = r.match(re); if(!m) return [];
+    let gi = 0;
+    const parts = segs.map(s=>({k:s, r: hasKanji(s[0]) ? m[++gi] : s}));
+    const out = new Set();
+    parts.forEach((p,i)=>{
+      if(p.k.length!==1 || !hasKanji(p.k)) return;
+      (KREAD[p.k]||[]).forEach(alt=>{ if(alt!==p.r) out.add(parts.map((q,j)=>j===i?alt:q.r).join("")); });
+    });
+    out.delete(r);
+    return [...out];
+  }
   function readingVariants(w,r){
     const ok = okuriLen(w,r), stem = r.slice(0,r.length-ok), tail = r.slice(r.length-ok);
     const out = new Set(), add = s=>{ if(s && s!==stem) out.add(s+tail); };
@@ -224,7 +243,9 @@
     let prompt, sub, answer, cands;
     if(type==="read"){
       prompt = it.w; sub = "讀音是？"; answer = it.r;
-      cands = shuffle(readingVariants(it.w,it.r)).slice(0,3);
+      // 漢字＋假名詞：先放 2 個「換讀法」陷阱，再補清濁音、長音等變化
+      const alt = shuffle(kanjiAltVariants(it.w,it.r)), snd = shuffle(readingVariants(it.w,it.r));
+      cands = [...new Set([...alt.slice(0,2), ...snd, ...alt.slice(2)])].filter(x=>x!==it.r).slice(0,3);
       if(cands.length<3){
         // 不夠 3 個時，補同詞性、長度相近、而且開頭或結尾相同的讀音（例如動詞都以う段結尾），比較不會一眼看穿
         const others = [...new Set(distPool(it).filter(x=>x.r!==it.r && x.pos===it.pos && Math.abs(x.r.length-it.r.length)<=1)
