@@ -8,6 +8,7 @@
 <script src="./vocab.js"></script>
 <script src="./grammar.js"></script>
 <script src="./kanji.js"></script>
+<script src="./mock.js"></script>
 </head>
 <body>
 <div id="app"></div>
@@ -84,7 +85,8 @@
   .wrong-streak{ color:#2F6B4F; font-weight:600; }
   .mastered-btn{ margin-top:6px; border:1px solid #2F6B4F; color:#2F6B4F; background:transparent; border-radius:8px; padding:5px 10px; font-size:12px; font-weight:600; }
   .nav{ position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:100%; max-width:480px; background:#fff; border-top:1px solid #E7E1D4; display:flex; padding:6px 0 10px; z-index:20; }
-  .nav-btn{ flex:1; border:none; background:transparent; display:flex; flex-direction:column; align-items:center; color:#9a9488; padding:6px 0; font-size:11px; min-width:0; }
+  .nav-btn{ flex:1; border:none; background:transparent; display:flex; flex-direction:column; align-items:center; color:#9a9488; padding:6px 0; font-size:10.5px; min-width:0; white-space:nowrap; }
+  .quiz-prompt u, .explain u{ text-decoration:none; border-bottom:2px solid #A8631F; padding-bottom:1px; }
   .nav-btn.active{ color:#A8631F; }
   .nav-icon{ font-size:18px; position:relative; }
   .nav-badge{ position:absolute; top:-6px; right:-14px; background:#B9554A; color:#fff; font-size:9px; border-radius:8px; padding:1px 5px; font-weight:700; }
@@ -139,7 +141,22 @@
     u.items.forEach(g=>{ const id="g:"+g.id; ITEMS[id] = {...g, id, kind:"g", unit:u.unit, level:u.level}; unit.ids.push(id); });
     UNITS.push(unit);
   });
+  // 模擬題（mock.js）：每個題型一個單元，kind "m"
+  (window.JP_MOCK||[]).forEach(s=>{
+    const unit = {key:s.sec, title:s.title, level:"N2", kind:"m", ids:[]};
+    s.items.forEach(m=>{ const id="m:"+m.id; ITEMS[id] = {...m, id, kind:"m", unit:s.sec, level:"N2", hint:s.hint}; unit.ids.push(id); });
+    UNITS.push(unit);
+  });
   const UNIT_MAP = {}; UNITS.forEach(u=>{ UNIT_MAP[u.key]=u; });
+  // 模擬題顯示用：【】→底線；句子重組組成完整句；朗讀用的句子
+  const fmtU = s => s.replace(/【(.*?)】/g, "<u>$1</u>");
+  function mockShow(it){
+    if(it.parts) return it.pre + it.parts.map((p,i)=>i===it.star?"【"+p+"】":p).join("") + it.post;
+    if(it.unit==="m-use") return it.o[0];
+    if(it.q.includes("（　）")) return it.q.replace("（　）", "【"+it.o[0]+"】");
+    return it.q;
+  }
+  const mockSay = it => mockShow(it).replace(/[【】]/g, "");
   const VOCAB = Object.values(ITEMS).filter(x=>x.kind==="v");
   const unitLabel = key => { const u=UNIT_MAP[key]; return u ? u.title : key; };
 
@@ -150,7 +167,7 @@
     settings: Object.assign({exam:EXAM_DEFAULT, newV:15, newG:3, rate:0.9, autoSpeak:true}, load("settings",{})),
     pool: load("pool",[]), idx: load("idx",0), sel: load("sel",null), shown: load("shown",false),
     mode: load("mode",""), round: load("round",{c:0,t:0}), last: load("last",null),
-    diag: load("diag",null), history: load("history",[]), log: load("log",{}),
+    diag: load("diag",null), mockLast: load("mockLast",null), history: load("history",[]), log: load("log",{}),
     wrongBook: "main", wrongSort: "unit", ovSort: "unit", openUnit: null, openWrong: null, vgTab: "v", msg: ""
   };
   function persistQuiz(){ save("pool",state.pool); save("idx",state.idx); save("sel",state.sel); save("shown",state.shown); save("mode",state.mode); save("round",state.round); }
@@ -235,6 +252,13 @@
   function makeQ(id, opt){
     opt = opt || {};
     const it = ITEMS[id];
+    if(it.kind==="m"){
+      if(it.parts){
+        const slots = it.parts.map((_,i)=>i===it.star?"＿★＿":"＿＿＿").join(" ");
+        return {id, kind:"m", type:"mock", prompt:it.pre+" "+slots+" "+it.post, sub:it.hint, options:shuffle(it.parts), answer:it.parts[it.star], isNew:false, rv:opt.rv||null};
+      }
+      return {id, kind:"m", type:"mock", prompt:it.q, sub:it.hint, options:shuffle(it.o), answer:it.o[0], isNew:false, rv:opt.rv||null};
+    }
     if(it.kind==="g"){
       return {id, kind:"g", type:"gram", prompt:it.q, options:shuffle(it.o), answer:it.o[0], isNew:!!opt.isNew, rv:opt.rv||null};
     }
@@ -296,6 +320,12 @@
       .concat(unseenFirst(n3Ids("g")).slice(0,3).map(id=>makeQ(id)));
     startRound(shuffle(qs), "n3quick");
   }
+  const MOCK_SET = {"m-read":5, "m-write":3, "m-form":3, "m-ctx":5, "m-para":4, "m-use":3, "m-gram":8, "m-order":4};
+  function startMock(){
+    let qs = [];
+    Object.keys(MOCK_SET).forEach(k=>{ const u = UNIT_MAP[k]; if(u) qs = qs.concat(unseenFirst(u.ids).slice(0, MOCK_SET[k]).map(id=>makeQ(id))); });
+    startRound(qs, "mock");
+  }
   function dueIds(){ const t=todayStr(); return Object.keys(ITEMS).filter(id=>{ const r=rec(id); return r.n>0 && r.due && r.due<=t; }); }
   function newIds(kind, n){
     // 依單元順序（N3複習 → N2）排出還沒學過的
@@ -351,9 +381,14 @@
         state.pool.slice(0, state.idx+1).forEach(q=>{ if(q.ans===undefined) return; if(q.kind==="v"){ res.vt++; if(q.ans) res.vc++; } else { res.gt++; if(q.ans) res.gc++; } });
         state.diag = res; save("diag", res);
       }
+      if(state.mode==="mock"){
+        const sec = {};
+        state.pool.forEach(q=>{ if(q.ans===undefined) return; const k = ITEMS[q.id].unit; sec[k] = sec[k] || {c:0,t:0}; sec[k].t++; if(q.ans) sec[k].c++; });
+        state.mockLast = {date:todayStr(), c:state.round.c, t:state.round.t, sec}; save("mockLast", state.mockLast);
+      }
       state.last = entry; save("last", entry);
     }
-    const back = state.mode.startsWith("wrong") ? "wrong" : (state.mode==="n3quick" || state.mode==="mix:n3" || /^unit:[vg]3-/.test(state.mode)) ? "n3" : state.mode.startsWith("unit:g")|| state.mode==="mix:g" ? "grammar" : state.mode.startsWith("unit:v") || state.mode==="mix:v" ? "vocab" : "today";
+    const back = state.mode.startsWith("wrong") ? "wrong" : (state.mode==="mock" || state.mode.startsWith("unit:m-")) ? "mock" : (state.mode==="n3quick" || state.mode==="mix:n3" || /^unit:[vg]3-/.test(state.mode)) ? "n3" : state.mode.startsWith("unit:g")|| state.mode==="mix:g" ? "grammar" : state.mode.startsWith("unit:v") || state.mode==="mix:v" ? "vocab" : "today";
     state.pool = []; state.idx = 0; state.sel = null; state.shown = false;
     persistQuiz(); state.tab = back; save("tab", back);
   }
@@ -447,7 +482,7 @@
   }
   function renderNav(){
     const wc = Object.keys(ITEMS).filter(id=>rec(id).wc>0 && !rec(id).m).length;
-    const tabs = [["today","☀","今日"],["n3","③","N3回顧"],["vocab","字","單字"],["grammar","文","文法"],["wrong","★","錯題本"],["overview","◆","總覽"],["settings","⚙","設定"]];
+    const tabs = [["today","☀","今日"],["n3","③","N3回顧"],["vocab","字","單字"],["grammar","文","文法"],["mock","✎","模擬考"],["wrong","★","錯題本"],["overview","◆","總覽"],["settings","⚙","設定"]];
     const cur = state.tab==="quiz" ? "" : state.tab;
     return `<nav class="nav">${tabs.map(([k,ic,l])=>`<button class="nav-btn ${cur===k?"active":""}" data-act="tab" data-arg="${k}"><span class="nav-icon">${ic}${k==="wrong"&&wc?`<span class="nav-badge">${wc}</span>`:""}</span><span>${l}</span></button>`).join("")}</nav>`;
   }
@@ -457,6 +492,7 @@
     switch(state.tab){
       case "quiz": return renderQuiz();
       case "n3": return resume + renderN3();
+      case "mock": return resume + renderMock();
       case "vocab": return resume + renderUnits("v","N2");
       case "grammar": return resume + renderUnits("g","N2");
       case "wrong": return resume + renderWrong();
@@ -537,6 +573,21 @@
       <div class="section-title" style="margin-top:14px;">N3 文法單元</div>
       ${unitList("g","N3")}`;
   }
+  function renderMock(){
+    const ids = Object.keys(ITEMS).filter(id=>ITEMS[id].kind==="m"), aP = progOf(ids);
+    const st = accStatus(aP.acc), ml = state.mockLast;
+    const total = Object.values(MOCK_SET).reduce((a,b)=>a+b,0);
+    const last = ml ? `<div class="card"><div style="font-weight:700;margin-bottom:6px;">上一回模擬測驗（${ml.date}）：${ml.c} / ${ml.t}（${Math.round(ml.c/ml.t*100)}%）</div>
+        ${Object.keys(MOCK_SET).filter(k=>ml.sec[k]).map(k=>{ const s=ml.sec[k], p=Math.round(s.c/s.t*100), a=accStatus(p); return `<div style="display:flex;justify-content:space-between;font-size:13px;line-height:1.9;"><span>${esc(unitLabel(k))}</span><span style="color:${a.color};font-weight:700;">${s.c}/${s.t} ${a.icon}</span></div>`; }).join("")}</div>` : "";
+    return `
+      <div class="section-title">N2 模擬考（言語知識）</div>
+      <div class="section-desc">仿 JLPT N2 題型的原創題。一回 ${total} 題，依正式考試順序出：漢字讀法 → 表記 → 語形成 → 文脈規定 → 近義替換 → 用法 → 文法填空 → 句子重組。沒做過的題目優先出，答錯的會進錯題本。</div>
+      <div class="card" style="display:flex;justify-content:space-around;">${svgRing(aP.cov,"#5B6B82","題庫刷題率")}${svgRing(aP.acc,st.color,"累計正確率")}</div>
+      <button class="primary-btn green" data-act="mock">📝 開始模擬測驗一回（${total} 題）</button>
+      ${last}
+      <div class="section-title" style="margin-top:14px;">分題型練習</div>
+      ${unitList("m")}`;
+  }
   function renderUnits(kind, level){
     const units = UNITS.filter(u=>u.kind===kind && (!level || u.level===level)).map(u=>({prog:progOf(u.ids)}));
     const learnedN = units.reduce((s,u)=>s+u.prog.seen,0), totalN = units.reduce((s,u)=>s+u.prog.total,0);
@@ -557,9 +608,9 @@
             ${ovRow(u.level, u.title+`（${u.prog.seen}/${u.prog.total}）`, u.prog, `data-act="open" data-arg="${u.key}"`)}
             <div class="unit-actions">
               <button class="toggle-btn active" data-act="unit" data-arg="${u.key}">▶ 練習（20 題）</button>
-              <button class="toggle-btn" data-act="open" data-arg="${u.key}">${open?"▲ 收起":(kind==="v"?"📖 單字表":"📖 句型表")}</button>
+              ${kind==="m" ? "" : `<button class="toggle-btn" data-act="open" data-arg="${u.key}">${open?"▲ 收起":(kind==="v"?"📖 單字表":"📖 句型表")}</button>`}
             </div>
-            ${open ? (kind==="v" ? renderVocabList(u.ids) : renderGrammarList(u.ids)) : ""}
+            ${open && kind!=="m" ? (kind==="v" ? renderVocabList(u.ids) : renderGrammarList(u.ids)) : ""}
           </div>`;
         }).join("")}
       </div>`;
@@ -589,6 +640,7 @@
     if(m==="mix:g") return "文法隨機";
     if(m==="mix:n3") return "N3 隨機";
     if(m==="n3quick") return "N3 快速小測";
+    if(m==="mock") return "N2 模擬測驗";
     if(m.startsWith("wrongunit:")) return unitLabel(m.slice(10))+" 錯題加強";
     if(m==="wrongmix") return "全單元錯題隨機";
     if(m==="wronglearned") return "已學會抽考";
@@ -614,8 +666,8 @@
         <button class="primary-btn" data-act="learned">記住了，開始作答</button></div>${exitBtn}`;
     }
     const revealed = state.sel!==null;
-    const typeName = {read:"漢字讀音", write:"漢字寫法", mean:"意思", rev:"中翻日", gram:"文法"}[q.type];
-    const promptCls = q.type==="gram" ? "sentence jp" : q.type==="rev" ? "zh" : "jp";
+    const typeName = {read:"漢字讀音", write:"漢字寫法", mean:"意思", rev:"中翻日", gram:"文法", mock:"模擬題"}[q.type];
+    const promptCls = q.type==="gram" || (q.type==="mock" && it.unit!=="m-use") ? "sentence jp" : q.type==="rev" ? "zh" : "jp";
     const opts = q.options.map((o,i)=>{
       let cls = "";
       if(revealed){ if(o===q.answer) cls="correct"; else if(i===state.sel) cls="wrong"; }
@@ -624,7 +676,12 @@
     let explain = "";
     if(revealed){
       const ok = q.options[state.sel]===q.answer;
-      explain = it.kind==="v"
+      explain = it.kind==="m"
+        ? `<div class="explain ${ok?"":"bad"}"><div class="explain-head">${ok?"✅ 答對了":"❌ 答錯了"}　正解：<span class="jp">${esc(q.answer)}</span></div>
+            <div class="jp">${fmtU(esc(mockShow(it)))} <button class="speak-btn" data-act="speak" data-arg="${esc(mockSay(it))}">🔊</button></div>
+            ${it.parts ? `<div style="font-size:12.5px;color:#6b6356;margin-top:4px;">正確順序：<span class="jp">${it.parts.map(esc).join(" → ")}</span></div>` : ""}
+            ${it.ex ? `<div style="margin-top:6px;font-size:13.5px;">${esc(it.ex)}</div>` : ""}</div>`
+        : it.kind==="v"
         ? `<div class="explain ${ok?"":"bad"}"><div class="explain-head">${ok?"✅ 答對了":"❌ 答錯了"}</div>
             <span class="jp" style="font-size:18px;font-weight:700;">${esc(it.w)}</span>${it.w!==it.r?`【<span class="jp">${esc(it.r)}</span>】`:""}　${esc(it.m)} <span style="font-size:12px;color:#9a9488;">${POS[it.pos]||""}</span>
             <button class="speak-btn" data-act="speak" data-arg="${esc(it.r)}">🔊</button></div>`
@@ -639,7 +696,7 @@
     return `${head}
       <div class="quiz-card">
         <div class="quiz-tag">${esc(unitLabel(it.unit))} · ${typeName}${wcBadge}</div>
-        <div class="quiz-prompt ${promptCls}">${esc(q.prompt)}</div>
+        <div class="quiz-prompt ${promptCls}">${q.type==="mock" ? fmtU(esc(q.prompt)) : esc(q.prompt)}</div>
         ${q.sub ? `<div class="quiz-sub">${esc(q.sub)}</div>` : `<div style="height:6px;"></div>`}
         ${opts}
         ${explain}
@@ -676,12 +733,14 @@
   function wrongCardHtml(id, learned){
     const it = ITEMS[id], r = rec(id), wc = r.wc||0;
     const lv = wc>=3 ? " level-high" : wc===2 ? " level-mid" : "";
-    const main = it.kind==="v"
+    const main = it.kind==="m"
+      ? `<span class="jp" style="font-size:14.5px;">${fmtU(esc(mockShow(it)))}</span><div style="font-size:12.5px;color:#6b6356;">${esc(unitLabel(it.unit))}${it.ex ? "・"+esc(it.ex) : ""}</div>`
+      : it.kind==="v"
       ? `<span class="jp" style="font-weight:700;font-size:16px;">${esc(it.w)}</span> ${it.w!==it.r?`<span class="jp" style="color:#A8631F;">${esc(it.r)}</span>`:""}　${esc(it.m)}`
       : `<span class="jp" style="font-weight:700;">${esc(it.p)}</span>　${esc(it.m)}<div class="jp" style="font-size:12.5px;color:#6b6356;">${esc(it.ex)}</div>`;
     return `<div class="wrong-card${lv}">
       <div class="wrong-top"><span class="wrong-count">錯過 ${wc} 次</span><span class="wrong-streak">${learned?"✅ 已學會":`連續答對 ${r.st||0}/3`}</span>${wc>=3?'<span style="color:#B9554A;font-weight:700;">🔥 重點加強</span>':""}</div>
-      <div style="margin-top:4px;">${main} <button class="speak-btn" data-act="speak" data-arg="${esc(it.kind==="v"?it.r:it.ex)}">🔊</button></div>
+      <div style="margin-top:4px;">${main} <button class="speak-btn" data-act="speak" data-arg="${esc(it.kind==="v"?it.r:it.kind==="m"?mockSay(it):it.ex)}">🔊</button></div>
       ${learned?"":`<button class="mastered-btn" data-act="master" data-arg="${esc(id)}">已熟記，移到已學會</button>`}
     </div>`;
   }
@@ -759,7 +818,7 @@
   }
 
   /* ---------- 事件 ---------- */
-  const BACKUP_KEYS = ["S","settings","diag","history","log","last"];
+  const BACKUP_KEYS = ["S","settings","diag","history","log","last","mockLast"];
   root.addEventListener("click", e=>{
     const el = e.target.closest("[data-act]"); if(!el || el.disabled) return;
     const act = el.dataset.act, arg = el.dataset.arg;
@@ -772,6 +831,7 @@
       case "unit": startUnit(arg); return;
       case "mix": startMixed(arg); return;
       case "n3quick": startN3Quick(); return;
+      case "mock": startMock(); return;
       case "open": state.openUnit = state.openUnit===arg ? null : arg; break;
       case "ovsort": state.ovSort = arg; break;
       case "wsort": state.wrongSort = arg; break;
@@ -793,7 +853,7 @@
         const q = state.pool[state.idx], i = parseInt(arg,10);
         state.sel = i; q.ans = q.options[i]===q.answer;
         record(q, q.ans); persistQuiz();
-        if(state.settings.autoSpeak){ const it = ITEMS[q.id]; speak(it.kind==="v" ? it.r : it.q.replace("＿＿＿", it.o[0])); }
+        if(state.settings.autoSpeak){ const it = ITEMS[q.id]; speak(it.kind==="v" ? it.r : it.kind==="m" ? mockSay(it) : it.q.replace("＿＿＿", it.o[0])); }
         break;
       }
       case "next":
