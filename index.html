@@ -198,9 +198,17 @@
   function meanParts(m){ return m.replace(/（[^）]*）/g,"").split(/[、，,]/).map(s=>s.trim()).filter(Boolean); }
   function meanOverlap(a,b){ const pa=meanParts(a), pb=meanParts(b); return pa.some(x=>pb.includes(x)); }
   // N3 回顧出簡單題型（讀音、意思、中翻日），不出漢字寫法
+  // 題型依字的組成決定（中文母語者：全漢字詞看字就懂意思，難的是讀音）
+  //   全漢字（経験、変化）→ 只考讀音
+  //   平假名／片假名（しっかり、うるさい）→ 考意思、中翻日
+  //   漢字＋假名（届ける、厳しい、引っ越し）→ 讀音為主，加意思、中翻日；N2 再加漢字寫法
+  const isAllKanji = w => [...w].every(hasKanji);
+  const wordKind = w => !hasKanji(w) ? "kana" : isAllKanji(w) ? "kanji" : "mix";
   function vocabTypes(it){
-    if(it.level==="N3") return hasKanji(it.w) ? ["read","read","mean","rev"] : ["mean","rev"];
-    return hasKanji(it.w) ? ["read","read","write","mean","rev"] : ["mean","rev"];
+    const k = wordKind(it.w);
+    if(k==="kana") return ["mean","rev"];
+    if(k==="kanji") return ["read"];
+    return it.level==="N3" ? ["read","read","mean","rev"] : ["read","read","write","mean","rev"];
   }
   const VOCAB_N3 = VOCAB.filter(x=>x.level==="N3");
   // 干擾選項來源：N3 題目只從 N3 單字裡挑，避免冒出還沒學的 N2 字
@@ -212,7 +220,7 @@
       return {id, kind:"g", type:"gram", prompt:it.q, options:shuffle(it.o), answer:it.o[0], isNew:!!opt.isNew, rv:opt.rv||null};
     }
     const types = opt.types ? opt.types.filter(t=>vocabTypes(it).includes(t)) : vocabTypes(it);
-    const type = types.length ? types[Math.floor(Math.random()*types.length)] : "mean";
+    const type = (types.length ? types : vocabTypes(it))[Math.floor(Math.random()*(types.length||vocabTypes(it).length))];
     let prompt, sub, answer, cands;
     if(type==="read"){
       prompt = it.w; sub = "讀音是？"; answer = it.r;
@@ -261,7 +269,9 @@
   const n3Ids = kind => Object.keys(ITEMS).filter(id=>ITEMS[id].level==="N3" && ITEMS[id].kind===kind);
   // N3 快速小測：單字 7 題（只考讀音、意思）＋文法 3 題，沒做過的優先，不跳學習卡
   function startN3Quick(){
-    const qs = unseenFirst(n3Ids("v")).slice(0,7).map(id=>makeQ(id,{types:["read","mean"]}))
+    // 單字 7 題：假名詞、漢字＋假名詞 5 題為主，全漢字（考讀音）2 題
+    const v = n3Ids("v"), soft = v.filter(id=>!isAllKanji(ITEMS[id].w)), hard = v.filter(id=>isAllKanji(ITEMS[id].w));
+    const qs = unseenFirst(soft).slice(0,5).concat(unseenFirst(hard).slice(0,2)).map(id=>makeQ(id))
       .concat(unseenFirst(n3Ids("g")).slice(0,3).map(id=>makeQ(id)));
     startRound(shuffle(qs), "n3quick");
   }
@@ -496,7 +506,7 @@
     const st = accStatus(aP.acc);
     return `
       <div class="section-title">N3 回顧</div>
-      <div class="section-desc">衝 N2 之前先把 N3 找回來。這裡只出簡單題型：單字考讀音、意思、中翻日（不考漢字寫法），文法考句子填空；選項也只從 N3 範圍出。答錯的題目一樣會進錯題本。</div>
+      <div class="section-desc">衝 N2 之前先把 N3 找回來。單字題依字的組成出題：全漢字詞只考讀音；假名詞考意思和中翻日；漢字＋假名詞以讀音為主，再加意思和中翻日（不考漢字寫法）。文法考句子填空；選項也只從 N3 範圍出。答錯的題目一樣會進錯題本。</div>
       <div class="card" style="display:flex;justify-content:space-around;">${svgRing(aP.cov,"#5B6B82","N3 刷題率")}${svgRing(aP.acc,st.color,"N3 正確率")}</div>
       <button class="primary-btn green" data-act="n3quick">⚡ N3 快速小測（10 題，約 3 分鐘）</button>
       ${aP.seen>0 ? `<button class="primary-btn gray" data-act="mix" data-arg="n3">🎲 已學過的 N3 隨機 20 題</button>` : ""}
