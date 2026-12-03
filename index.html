@@ -959,7 +959,7 @@
   /* ---------- 事件 ---------- */
   const BACKUP_KEYS = ["S","settings","diag","history","log","last","mockLast","readLast","listenLast"];
   /* ---------- Google Drive 雲端進度（Apps Script 網頁應用程式） ---------- */
-  const CLOUD_URL_FIXED = "";
+  const CLOUD_URL_FIXED = "https://script.google.com/macros/s/AKfycbyInyg3jzvaooSv44HWdkSiczkTk7otFI9P7ppypeKZMuWUyRocu8zGw89vovEA0W4s7A/exec";
   const cloudUrl = () => CLOUD_URL_FIXED || (state.settings.cloudUrl||"").trim();
   const fmtTime = iso => { try{ return new Date(iso).toLocaleString("zh-TW"); }catch(e){ return iso; } };
   function backupData(){ const d = {app:"jpapp", v:1, at:new Date().toISOString(), dev:navigator.userAgent.slice(0,60)}; BACKUP_KEYS.forEach(k=>{ d[k] = state[k]; }); return d; }
