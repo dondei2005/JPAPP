@@ -207,13 +207,32 @@
 
   /* ---------- 朗讀（手機瀏覽器內建日語語音） ---------- */
   // 聽解：依說話者換聲音（有男女兩種日語語音就分開用，只有一種就用音高區分），一句一句接著念
+  // 優先用「自然/神經/高品質」語音（Edge 的 Online (Natural)、iPhone 下載的 Enhanced/Premium、Google 語音），
+  // 不同說話者盡量用不同的真人語音，音高只微調（大幅改音高聽起來很像機器）
+  function voiceRank(v){
+    const n = v.name; let s = 0;
+    if(/Natural|Neural|Online/i.test(n)) s += 10;
+    if(/Premium/i.test(n)) s += 8;
+    if(/Enhanced|拡張|高品質/i.test(n)) s += 6;
+    if(/Google/i.test(n)) s += 3;
+    if(/Compact/i.test(n)) s -= 5;
+    if(!v.localService) s += 1;
+    return s;
+  }
+  const MALE_RE = /Keita|Ichiro|Otoya|Daichi|Naoki|Hattori|Takumi|Hiroto|Male|男/i;
   function voiceFor(spk){
-    const vs = speechSynthesis.getVoices().filter(v=>/ja[-_]JP/i.test(v.lang));
-    const m = vs.find(v=>/Keita|Ichiro|Otoya|Daichi|Naoki|Hattori|Takumi|Male|男/i.test(v.name));
-    const f = vs.find(v=>/Nanami|Haruka|Ayumi|Kyoko|Sayaka|Mizuki|Aoi|Shiori|Mayu|Female|女/i.test(v.name)) || vs.find(v=>v!==m) || vs[0];
-    if(/^男/.test(spk)) return {voice: m||f, pitch: m ? (spk==="男2"?0.8:1) : (spk==="男2"?0.5:0.65)};
-    if(spk==="ア") return {voice: f||m, pitch: 1};
-    return {voice: f||m, pitch: spk==="子"?1.6 : spk==="女2"?1.35 : 1.1};
+    const vs = speechSynthesis.getVoices().filter(v=>/ja[-_]JP/i.test(v.lang)).sort((a,b)=>voiceRank(b)-voiceRank(a));
+    const ms = vs.filter(v=>MALE_RE.test(v.name)), fs = vs.filter(v=>!MALE_RE.test(v.name));
+    const f0 = fs[0] || vs[0], f1 = fs[1] || f0, f2 = fs[2] || f1;
+    if(/^男/.test(spk)){
+      if(!ms.length) return {voice: f0, pitch: spk==="男2"?0.6:0.7};
+      if(spk==="男2") return ms[1] ? {voice: ms[1], pitch: 1} : {voice: ms[0], pitch: 0.88};
+      return {voice: ms[0], pitch: 1};
+    }
+    if(spk==="ア") return {voice: f0, pitch: 1};
+    if(spk==="女2") return f1!==f0 ? {voice: f1, pitch: 1} : {voice: f0, pitch: 1.12};
+    if(spk==="子") return {voice: f2, pitch: f2!==f0 ? 1.15 : 1.3};
+    return {voice: f0, pitch: 1};
   }
   function playListen(it, slow){
     try{
