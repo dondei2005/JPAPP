@@ -8,6 +8,7 @@
 <script src="./vocab.js"></script>
 <script src="./grammar.js"></script>
 <script src="./kanji.js"></script>
+<script src="./vocab_ex.js"></script>
 <script src="./mock.js"></script>
 <script src="./reading.js"></script>
 <script src="./listening.js"></script>
@@ -72,6 +73,8 @@
   .speak-btn{ border:1px solid #E7E1D4; background:#fff; border-radius:20px; padding:4px 12px; font-size:13px; color:#4a4538; }
   .new-badge{ display:inline-block; background:#A8631F; color:#fff; font-size:11px; border-radius:99px; padding:2px 8px; margin-left:6px; }
   .item-row{ display:flex; align-items:center; gap:8px; padding:8px 0; border-top:1px solid #F1EDE4; font-size:14px; }
+  .vex{ margin-top:8px; padding-top:6px; border-top:1px dashed #e2dccf; font-size:14.5px; line-height:1.7; text-align:left; }
+  .vexz{ font-size:12.5px; color:#6b6356; }
   .item-row .w{ font-weight:700; min-width:30%; }
   .item-row .r{ color:#A8631F; font-size:12.5px; }
   .item-row .m{ flex:1; color:#4a4538; font-size:13px; }
@@ -172,6 +175,10 @@
       unit.sets.push(ids); });
     UNITS.push(unit);
   });
+  // 單字例句（vocab_ex.js）：「單字|例句|中文」，掛在單字項目的 vx / vxz
+  String(window.JP_VEX||"").split("\n").forEach(l=>{ const p=l.split("|"); if(p.length<3) return; const it=ITEMS["v:"+p[0].trim()]; if(it){ it.vx=p[1].trim(); it.vxz=p[2].trim(); } });
+  // 例句區塊（解說、學習卡、單字表共用）
+  const vexHtml = (it, small) => it.vx ? `<div class="vex"><span class="jp">${esc(it.vx)}</span> <button class="speak-btn" data-act="speak" data-arg="${esc(it.vx)}">🔊</button><div class="vexz">${esc(it.vxz)}</div></div>` : "";
   const UNIT_MAP = {}; UNITS.forEach(u=>{ UNIT_MAP[u.key]=u; });
   // 模擬題顯示用：【】→底線；句子重組組成完整句；朗讀用的句子
   const fmtU = s => s.replace(/【(.*?)】/g, "<u>$1</u>");
@@ -714,7 +721,7 @@
   function renderVocabList(ids){
     return ids.map(id=>{ const it=ITEMS[id]; return `<div class="item-row">
       <span class="w jp">${esc(it.w)}<br><span class="r">${it.w!==it.r?esc(it.r):""}</span></span>
-      <span class="m">${esc(it.m)} <span style="color:#9a9488;font-size:11px;">${POS[it.pos]||""}</span></span>
+      <span class="m">${esc(it.m)} <span style="color:#9a9488;font-size:11px;">${POS[it.pos]||""}</span>${it.vx ? `<div class="jp" style="font-size:12px;color:#6b6356;line-height:1.5;margin-top:2px;">${esc(it.vx)}</div>` : ""}</span>
       <span class="st">${statTag(id)}</span>
       <button class="speak-btn" data-act="speak" data-arg="${esc(it.r)}">🔊</button></div>`; }).join("");
   }
@@ -754,7 +761,8 @@
         ? `<div class="flash-word jp">${esc(it.w)}</div>
            ${it.w!==it.r?`<div class="flash-read jp">${esc(it.r)}</div>`:""}
            <div class="flash-mean">${esc(it.m)}　<span style="font-size:12px;color:#9a9488;">${POS[it.pos]||""}</span></div>
-           <div style="text-align:center;margin-bottom:14px;"><button class="speak-btn" data-act="speak" data-arg="${esc(it.r)}">🔊 聽發音</button></div>`
+           <div style="text-align:center;margin-bottom:14px;"><button class="speak-btn" data-act="speak" data-arg="${esc(it.r)}">🔊 聽發音</button></div>
+           ${it.vx ? `<div class="explain" style="margin-bottom:12px;">${vexHtml(it)}</div>` : ""}`
         : `<div class="flash-word jp" style="font-size:28px;">${esc(it.p)}</div>
            <div class="flash-mean">${esc(it.m)}</div>
            <div class="explain jp" style="font-size:14px;">接續：${esc(it.c)}<br>${esc(it.ex)}<br><span style="color:#6b6356;">${esc(it.exz)}</span>
@@ -781,7 +789,7 @@
         : it.kind==="v"
         ? `<div class="explain ${ok?"":"bad"}"><div class="explain-head">${ok?"✅ 答對了":"❌ 答錯了"}</div>
             <span class="jp" style="font-size:18px;font-weight:700;">${esc(it.w)}</span>${it.w!==it.r?`【<span class="jp">${esc(it.r)}</span>】`:""}　${esc(it.m)} <span style="font-size:12px;color:#9a9488;">${POS[it.pos]||""}</span>
-            <button class="speak-btn" data-act="speak" data-arg="${esc(it.r)}">🔊</button></div>`
+            <button class="speak-btn" data-act="speak" data-arg="${esc(it.r)}">🔊</button>${vexHtml(it)}</div>`
         : `<div class="explain ${ok?"":"bad"}"><div class="explain-head">${ok?"✅ 答對了":"❌ 答錯了"}　正解：<span class="jp">${esc(q.answer)}</span></div>
             <div class="jp">${esc(it.q.replace("＿＿＿", q.answer))} <button class="speak-btn" data-act="speak" data-arg="${esc(it.q.replace("＿＿＿", q.answer))}">🔊</button></div>
             <div style="margin-top:6px;"><b class="jp">${esc(it.p)}</b>：${esc(it.m)}</div>
@@ -839,7 +847,7 @@
     const main = it.kind==="m"
       ? `${it.listen ? `<div style="font-size:12px;color:#9a9488;">🎧 ${esc((it.listen.intro || it.listen.lines.map(l=>l[1]).join(" ")).slice(0,40))}…</div>` : ""}${it.passage ? `<div style="font-size:12px;color:#9a9488;">📄 ${esc(it.passage.replace(/[【】]/g,"").replace(/\s+/g," ").slice(0,40))}…</div>` : ""}<span class="jp" style="font-size:14.5px;">${fmtU(esc(mockShow(it)))}</span><div style="font-size:12.5px;color:#6b6356;">${esc(unitLabel(it.unit))}${it.ex ? "・"+esc(it.ex) : ""}</div>`
       : it.kind==="v"
-      ? `<span class="jp" style="font-weight:700;font-size:16px;">${esc(it.w)}</span> ${it.w!==it.r?`<span class="jp" style="color:#A8631F;">${esc(it.r)}</span>`:""}　${esc(it.m)}`
+      ? `<span class="jp" style="font-weight:700;font-size:16px;">${esc(it.w)}</span> ${it.w!==it.r?`<span class="jp" style="color:#A8631F;">${esc(it.r)}</span>`:""}　${esc(it.m)}${it.vx ? `<div class="jp" style="font-size:12.5px;color:#6b6356;">${esc(it.vx)}</div>` : ""}`
       : `<span class="jp" style="font-weight:700;">${esc(it.p)}</span>　${esc(it.m)}<div class="jp" style="font-size:12.5px;color:#6b6356;">${esc(it.ex)}</div>`;
     return `<div class="wrong-card${lv}">
       <div class="wrong-top"><span class="wrong-count">錯過 ${wc} 次</span><span class="wrong-streak">${learned?"✅ 已學會":`連續答對 ${r.st||0}/3`}</span>${wc>=3?'<span style="color:#B9554A;font-weight:700;">🔥 重點加強</span>':""}</div>
