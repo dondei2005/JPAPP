@@ -10,6 +10,7 @@
 <script src="./kanji.js"></script>
 <script src="./mock.js"></script>
 <script src="./reading.js"></script>
+<script src="./listening.js"></script>
 </head>
 <body>
 <div id="app"></div>
@@ -88,6 +89,10 @@
   .nav{ position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:100%; max-width:480px; background:#fff; border-top:1px solid #E7E1D4; display:flex; padding:6px 0 10px; z-index:20; }
   .nav-btn{ flex:1; border:none; background:transparent; display:flex; flex-direction:column; align-items:center; color:#9a9488; padding:6px 0; font-size:10.5px; min-width:0; white-space:nowrap; }
   .passage{ white-space:pre-wrap; font-size:16px; line-height:1.9; text-align:left; background:#faf6ee; border:1px solid #e6dccb; border-radius:10px; padding:12px 14px; margin:8px 0 4px; }
+  .listen-box{ background:#eef3f8; border:1px solid #cfdbe8; border-radius:10px; padding:12px 14px; margin:8px 0 4px; }
+  .listen-box .lbtn{ border:none; border-radius:8px; padding:9px 14px; margin:6px 6px 0 0; font-size:15px; background:#5B6B82; color:#fff; }
+  .listen-box .lbtn.sub{ background:#fff; color:#5B6B82; border:1px solid #5B6B82; }
+  .script{ margin-top:10px; font-size:15px; line-height:1.85; text-align:left; }
   .passage u{ text-decoration:none; border-bottom:2px solid #A8631F; }
   .quiz-prompt u, .explain u{ text-decoration:none; border-bottom:2px solid #A8631F; padding-bottom:1px; }
   .nav-btn.active{ color:#A8631F; }
@@ -152,9 +157,18 @@
   });
   // 讀解（reading.js）：每個題型一個單元（kind "m"、rd:true），同一篇文章的題目放在 sets 裡一起出
   (window.JP_READ||[]).forEach(s=>{
-    const unit = {key:s.sec, title:s.title, level:"N2", kind:"m", rd:true, ids:[], sets:[]};
+    const unit = {key:s.sec, title:s.title, level:"N2", kind:"m", rd:true, grp:"read", ids:[], sets:[]};
     s.sets.forEach(p=>{ const ids=[];
       p.qs.forEach((m,i)=>{ const id="m:"+m.id; ITEMS[id] = {...m, id, kind:"m", unit:s.sec, level:"N2", hint:s.hint, passage:p.text, pid:p.pid, qn:i+1, qt:p.qs.length}; unit.ids.push(id); ids.push(id); });
+      unit.sets.push(ids); });
+    UNITS.push(unit);
+  });
+  // 聽解（listening.js）：用語音播放，grp "listen"；同一組題目連續出
+  const parseScript = s => s.split("\n").map(l=>l.trim()).filter(Boolean).map(l=>{ const i=l.indexOf("："); return i>0 ? [l.slice(0,i), l.slice(i+1)] : ["ア", l]; });
+  (window.JP_LISTEN||[]).forEach(s=>{
+    const unit = {key:s.sec, title:s.title, level:"N2", kind:"m", rd:true, grp:"listen", ids:[], sets:[]};
+    s.sets.forEach(p=>{ const ids=[], listen={intro:p.intro||"", lines:parseScript(p.script), ask:p.ask!==false};
+      p.qs.forEach((m,i)=>{ const id="m:"+m.id; ITEMS[id] = {...m, id, kind:"m", unit:s.sec, level:"N2", hint:s.hint, listen, pid:p.pid, qn:i+1, qt:p.qs.length}; unit.ids.push(id); ids.push(id); });
       unit.sets.push(ids); });
     UNITS.push(unit);
   });
@@ -178,17 +192,50 @@
     settings: Object.assign({exam:EXAM_DEFAULT, newV:15, newG:3, rate:0.9, autoSpeak:true}, load("settings",{})),
     pool: load("pool",[]), idx: load("idx",0), sel: load("sel",null), shown: load("shown",false),
     mode: load("mode",""), round: load("round",{c:0,t:0}), last: load("last",null),
-    diag: load("diag",null), mockLast: load("mockLast",null), readLast: load("readLast",null), history: load("history",[]), log: load("log",{}),
+    diag: load("diag",null), mockLast: load("mockLast",null), readLast: load("readLast",null), listenLast: load("listenLast",null), history: load("history",[]), log: load("log",{}),
     wrongBook: "main", wrongSort: "unit", ovSort: "unit", openUnit: null, openWrong: null, vgTab: "v", msg: ""
   };
   function persistQuiz(){ save("pool",state.pool); save("idx",state.idx); save("sel",state.sel); save("shown",state.shown); save("mode",state.mode); save("round",state.round); }
   const rec = id => state.S[id] || {};
 
   /* ---------- 朗讀（手機瀏覽器內建日語語音） ---------- */
+  // 聽解：依說話者換聲音（有男女兩種日語語音就分開用，只有一種就用音高區分），一句一句接著念
+  function voiceFor(spk){
+    const vs = speechSynthesis.getVoices().filter(v=>/ja[-_]JP/i.test(v.lang));
+    const m = vs.find(v=>/Keita|Ichiro|Otoya|Daichi|Naoki|Hattori|Takumi|Male|男/i.test(v.name));
+    const f = vs.find(v=>/Nanami|Haruka|Ayumi|Kyoko|Sayaka|Mizuki|Aoi|Shiori|Mayu|Female|女/i.test(v.name)) || vs.find(v=>v!==m) || vs[0];
+    if(/^男/.test(spk)) return {voice: m||f, pitch: m ? (spk==="男2"?0.8:1) : (spk==="男2"?0.5:0.65)};
+    if(spk==="ア") return {voice: f||m, pitch: 1};
+    return {voice: f||m, pitch: spk==="子"?1.6 : spk==="女2"?1.35 : 1.1};
+  }
+  function playListen(it, slow){
+    try{
+      if(!window.speechSynthesis || !it.listen) return;
+      listenTok++; speechSynthesis.cancel(); const L = it.listen, seq = [];
+      const add = (spk, text) => text.replace(/([。？！])/g, "$1|").split("|").map(x=>x.trim()).filter(Boolean).forEach(x=>seq.push([spk,x]));
+      if(L.intro) add("ア", L.intro);
+      L.lines.forEach(([spk,text])=>add(spk,text));
+      if(L.ask) add("ア", it.q.replace(/^質問\d：/,""));
+      const rate = (state.settings.rate||0.9) * (slow?0.8:1);
+      // 全部一次排進語音佇列（手機上比一句一句用計時器接著念穩定）；按停止或換題時 cancel 會清空佇列
+      seq.forEach(([spk,text])=>{
+        const u = new SpeechSynthesisUtterance(text); u.lang = "ja-JP"; u.rate = rate;
+        const vv = voiceFor(spk); if(vv.voice) u.voice = vv.voice; u.pitch = vv.pitch;
+        speechSynthesis.speak(u);
+      });
+    }catch(e){}
+  }
+  function stopListen(){ try{ listenTok++; if(window.speechSynthesis) speechSynthesis.cancel(); }catch(e){} }
+  // 換到新的聽解題時自動播放（只在第 1 題；同一組的第 2 題可按重播）
+  function autoListen(){
+    const q = state.pool[state.idx];
+    if(state.tab==="quiz" && q && state.sel===null){ const it = ITEMS[q.id]; if(it.listen && it.qn===1) playListen(it, false); }
+  }
+  let listenTok = 0;
   function speak(text){
     try{
       if(!window.speechSynthesis) return;
-      speechSynthesis.cancel();
+      listenTok++; speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
       u.lang = "ja-JP"; u.rate = state.settings.rate || 0.9;
       const v = speechSynthesis.getVoices().find(v=>/ja[-_]JP/i.test(v.lang));
@@ -312,7 +359,7 @@
     if(!qs.length) return;
     state.pool = qs; state.idx = 0; state.sel = null; state.shown = false;
     state.mode = mode; state.round = {c:0,t:0};
-    persistQuiz(); state.tab = "quiz"; save("tab","quiz"); render(); window.scrollTo(0,0);
+    persistQuiz(); state.tab = "quiz"; save("tab","quiz"); state.showScript = false; render(); window.scrollTo(0,0); autoListen();
   }
   // 讀解：依文章挑，同一篇的題目按順序連著出；沒做過的文章優先
   function pickSets(u, maxQ, maxSets){
@@ -349,6 +396,12 @@
     let qs = [];
     Object.keys(READ_SET).forEach(k=>{ const u = UNIT_MAP[k]; if(u) qs = qs.concat(pickSets(u, 99, READ_SET[k]).map(id=>makeQ(id))); });
     startRound(qs, "read");
+  }
+  const LISTEN_SET = {"l-task":3, "l-point":3, "l-gist":2, "l-quick":5, "l-integ":1};
+  function startListen(){
+    let qs = [];
+    Object.keys(LISTEN_SET).forEach(k=>{ const u = UNIT_MAP[k]; if(u) qs = qs.concat(pickSets(u, 99, LISTEN_SET[k]).map(id=>makeQ(id))); });
+    startRound(qs, "listen");
   }
   function dueIds(){ const t=todayStr(); return Object.keys(ITEMS).filter(id=>{ const r=rec(id); return r.n>0 && r.due && r.due<=t; }); }
   function newIds(kind, n){
@@ -405,14 +458,14 @@
         state.pool.slice(0, state.idx+1).forEach(q=>{ if(q.ans===undefined) return; if(q.kind==="v"){ res.vt++; if(q.ans) res.vc++; } else { res.gt++; if(q.ans) res.gc++; } });
         state.diag = res; save("diag", res);
       }
-      if(state.mode==="mock" || state.mode==="read"){
-        const sec = {}, key = state.mode==="mock" ? "mockLast" : "readLast";
+      if(state.mode==="mock" || state.mode==="read" || state.mode==="listen"){
+        const sec = {}, key = state.mode+"Last";
         state.pool.forEach(q=>{ if(q.ans===undefined) return; const k = ITEMS[q.id].unit; sec[k] = sec[k] || {c:0,t:0}; sec[k].t++; if(q.ans) sec[k].c++; });
         state[key] = {date:todayStr(), c:state.round.c, t:state.round.t, sec}; save(key, state[key]);
       }
       state.last = entry; save("last", entry);
     }
-    const back = state.mode.startsWith("wrong") ? "wrong" : (state.mode==="mock" || state.mode==="read" || state.mode.startsWith("unit:m-") || state.mode.startsWith("unit:r-")) ? "mock" : (state.mode==="n3quick" || state.mode==="mix:n3" || /^unit:[vg]3-/.test(state.mode)) ? "n3" : state.mode.startsWith("unit:g")|| state.mode==="mix:g" ? "grammar" : state.mode.startsWith("unit:v") || state.mode==="mix:v" ? "vocab" : "today";
+    const back = state.mode.startsWith("wrong") ? "wrong" : (state.mode==="mock" || state.mode==="read" || state.mode==="listen" || state.mode.startsWith("unit:m-") || state.mode.startsWith("unit:r-") || state.mode.startsWith("unit:l-")) ? "mock" : (state.mode==="n3quick" || state.mode==="mix:n3" || /^unit:[vg]3-/.test(state.mode)) ? "n3" : state.mode.startsWith("unit:g")|| state.mode==="mix:g" ? "grammar" : state.mode.startsWith("unit:v") || state.mode==="mix:v" ? "vocab" : "today";
     state.pool = []; state.idx = 0; state.sel = null; state.shown = false;
     persistQuiz(); state.tab = back; save("tab", back);
   }
@@ -598,11 +651,13 @@
       ${unitList("g","N3")}`;
   }
   function renderMock(){
-    const ids = Object.keys(ITEMS).filter(id=>ITEMS[id].kind==="m" && !ITEMS[id].passage), aP = progOf(ids);
+    const ids = Object.keys(ITEMS).filter(id=>ITEMS[id].kind==="m" && !ITEMS[id].passage && !ITEMS[id].listen), aP = progOf(ids);
+    const lids = Object.keys(ITEMS).filter(id=>ITEMS[id].listen), lP = progOf(lids), lst = accStatus(lP.acc);
+    const nListen = UNITS.filter(u=>u.grp==="listen").reduce((a,u)=>a+u.sets.length,0);
     const rids = Object.keys(ITEMS).filter(id=>ITEMS[id].passage), rP = progOf(rids);
     const st = accStatus(aP.acc), rst = accStatus(rP.acc), ml = state.mockLast;
     const total = Object.values(MOCK_SET).reduce((a,b)=>a+b,0);
-    const nPass = UNITS.filter(u=>u.rd).reduce((a,u)=>a+u.sets.length,0);
+    const nPass = UNITS.filter(u=>u.grp==="read").reduce((a,u)=>a+u.sets.length,0);
     const lastCard = (ml, set, name) => ml ? `<div class="card"><div style="font-weight:700;margin-bottom:6px;">上一回${name}（${ml.date}）：${ml.c} / ${ml.t}（${Math.round(ml.c/ml.t*100)}%）</div>
         ${Object.keys(set).filter(k=>ml.sec[k]).map(k=>{ const s=ml.sec[k], p=Math.round(s.c/s.t*100), a=accStatus(p); return `<div style="display:flex;justify-content:space-between;font-size:13px;line-height:1.9;"><span>${esc(unitLabel(k))}</span><span style="color:${a.color};font-weight:700;">${s.c}/${s.t} ${a.icon}</span></div>`; }).join("")}</div>` : "";
     const last = ml ? `<div class="card"><div style="font-weight:700;margin-bottom:6px;">上一回模擬測驗（${ml.date}）：${ml.c} / ${ml.t}（${Math.round(ml.c/ml.t*100)}%）</div>
@@ -614,13 +669,19 @@
       <button class="primary-btn green" data-act="mock">📝 開始模擬測驗一回（${total} 題）</button>
       ${last}
       <div class="section-title" style="margin-top:14px;">分題型練習</div>
-      ${unitList("m", null, false)}
+      ${unitList("m", null, "mock")}
       <div class="section-title" style="margin-top:22px;">N2 讀解</div>
       <div class="section-desc">原創文章 ${nPass} 篇、${rids.length} 題：短文 → 中文 → 統合理解（A・B 比較）→ 主張理解（長文）→ 情報檢索。同一篇文章的題目會連著出，沒讀過的文章優先。</div>
       <div class="card" style="display:flex;justify-content:space-around;">${svgRing(rP.cov,"#5B6B82","讀過的題目")}${svgRing(rP.acc,rst.color,"讀解正確率")}</div>
       <button class="primary-btn green" data-act="read">📖 讀解測驗一回（8 篇）</button>
       ${lastCard(state.readLast, READ_SET, "讀解測驗")}
-      ${unitList("m", null, true)}`;
+      ${unitList("m", null, "read")}
+      <div class="section-title" style="margin-top:22px;">N2 聽解</div>
+      <div class="section-desc">原創對話 ${nListen} 組、${lids.length} 題，用手機的日語語音播放（男女聲分開）。題目出現時會自動播放，可以重播、慢速播放；答完可以看原文。題型：課題理解 → 重點理解 → 概要理解 → 即時應答 → 統合理解。</div>
+      <div class="card" style="display:flex;justify-content:space-around;">${svgRing(lP.cov,"#5B6B82","聽過的題目")}${svgRing(lP.acc,lst.color,"聽解正確率")}</div>
+      <button class="primary-btn green" data-act="listen">🎧 聽解測驗一回（${Object.values(LISTEN_SET).reduce((a,b)=>a+b,0)} 組）</button>
+      ${lastCard(state.listenLast, LISTEN_SET, "聽解測驗")}
+      ${unitList("m", null, "listen")}`;
   }
   function renderUnits(kind, level){
     const units = UNITS.filter(u=>u.kind===kind && (!level || u.level===level)).map(u=>({prog:progOf(u.ids)}));
@@ -632,8 +693,8 @@
       ${learnedN>0 ? `<button class="primary-btn gray" data-act="mix" data-arg="${kind}">🎲 已學過的${name}隨機 20 題</button>` : ""}
       ${unitList(kind, level)}`;
   }
-  function unitList(kind, level, rd){
-    const units = UNITS.filter(u=>u.kind===kind && (!level || u.level===level) && (rd===undefined || !!u.rd===rd)).map((u,i)=>({...u, order:i, prog:progOf(u.ids)}));
+  function unitList(kind, level, grp){
+    const units = UNITS.filter(u=>u.kind===kind && (!level || u.level===level) && (grp===undefined || (u.grp||"mock")===grp)).map((u,i)=>({...u, order:i, prog:progOf(u.ids)}));
     return `
       <div class="ov-card">
         ${units.map(u=>{
@@ -676,6 +737,7 @@
     if(m==="n3quick") return "N3 快速小測";
     if(m==="mock") return "N2 模擬測驗";
     if(m==="read") return "N2 讀解測驗";
+    if(m==="listen") return "N2 聽解測驗";
     if(m.startsWith("wrongunit:")) return unitLabel(m.slice(10))+" 錯題加強";
     if(m==="wrongmix") return "全單元錯題隨機";
     if(m==="wronglearned") return "已學會抽考";
@@ -701,7 +763,7 @@
         <button class="primary-btn" data-act="learned">記住了，開始作答</button></div>${exitBtn}`;
     }
     const revealed = state.sel!==null;
-    const typeName = {read:"漢字讀音", write:"漢字寫法", mean:"意思", rev:"中翻日", gram:"文法", mock:it.passage?"讀解":"模擬題"}[q.type];
+    const typeName = {read:"漢字讀音", write:"漢字寫法", mean:"意思", rev:"中翻日", gram:"文法", mock:it.passage?"讀解":it.listen?"聽解":"模擬題"}[q.type];
     const promptCls = q.type==="gram" || (q.type==="mock" && it.unit!=="m-use") ? "sentence jp" : q.type==="rev" ? "zh" : "jp";
     const opts = q.options.map((o,i)=>{
       let cls = "";
@@ -713,7 +775,7 @@
       const ok = q.options[state.sel]===q.answer;
       explain = it.kind==="m"
         ? `<div class="explain ${ok?"":"bad"}"><div class="explain-head">${ok?"✅ 答對了":"❌ 答錯了"}　正解：<span class="jp">${esc(q.answer)}</span></div>
-            ${it.passage ? "" : `<div class="jp">${fmtU(esc(mockShow(it)))} <button class="speak-btn" data-act="speak" data-arg="${esc(mockSay(it))}">🔊</button></div>`}
+            ${it.passage || it.listen ? "" : `<div class="jp">${fmtU(esc(mockShow(it)))} <button class="speak-btn" data-act="speak" data-arg="${esc(mockSay(it))}">🔊</button></div>`}
             ${it.parts ? `<div style="font-size:12.5px;color:#6b6356;margin-top:4px;">正確順序：<span class="jp">${it.parts.map(esc).join(" → ")}</span></div>` : ""}
             ${it.ex ? `<div style="margin-top:6px;font-size:13.5px;">${esc(it.ex)}</div>` : ""}</div>`
         : it.kind==="v"
@@ -732,6 +794,11 @@
       <div class="quiz-card">
         <div class="quiz-tag">${esc(unitLabel(it.unit))} · ${typeName}${wcBadge}</div>
         ${it.passage ? `<div class="passage jp">${fmtU(esc(it.passage))}</div>` : ""}
+        ${it.listen ? `<div class="listen-box">
+            <div style="font-size:13px;color:#5B6B82;font-weight:700;">🎧 ${it.qn===1 ? "聽完再作答" : "同一段對話的第 "+it.qn+" 題，需要可以重聽"}</div>
+            <button class="lbtn" data-act="lplay" data-arg="norm">▶ 播放</button><button class="lbtn sub" data-act="lplay" data-arg="slow">🐢 慢速</button><button class="lbtn sub" data-act="lscript">${revealed||state.showScript ? "📄 原文" : "📄 看原文"}</button>
+            ${revealed || state.showScript ? `<div class="script jp">${it.listen.intro ? `<div style="color:#6b6356;font-size:13.5px;">${esc(it.listen.intro)}</div>` : ""}${it.listen.lines.map(([s,x])=>`<div><b style="color:#A8631F;">${esc(s==="ア"?"廣播":s)}：</b>${esc(x)}</div>`).join("")}</div>` : ""}
+          </div>` : ""}
         <div class="quiz-prompt ${promptCls}">${q.type==="mock" ? fmtU(esc(q.prompt)) : esc(q.prompt)}</div>
         ${q.sub ? `<div class="quiz-sub">${esc(q.sub)}</div>` : `<div style="height:6px;"></div>`}
         ${opts}
@@ -770,7 +837,7 @@
     const it = ITEMS[id], r = rec(id), wc = r.wc||0;
     const lv = wc>=3 ? " level-high" : wc===2 ? " level-mid" : "";
     const main = it.kind==="m"
-      ? `${it.passage ? `<div style="font-size:12px;color:#9a9488;">📄 ${esc(it.passage.replace(/[【】]/g,"").replace(/\s+/g," ").slice(0,40))}…</div>` : ""}<span class="jp" style="font-size:14.5px;">${fmtU(esc(mockShow(it)))}</span><div style="font-size:12.5px;color:#6b6356;">${esc(unitLabel(it.unit))}${it.ex ? "・"+esc(it.ex) : ""}</div>`
+      ? `${it.listen ? `<div style="font-size:12px;color:#9a9488;">🎧 ${esc((it.listen.intro || it.listen.lines.map(l=>l[1]).join(" ")).slice(0,40))}…</div>` : ""}${it.passage ? `<div style="font-size:12px;color:#9a9488;">📄 ${esc(it.passage.replace(/[【】]/g,"").replace(/\s+/g," ").slice(0,40))}…</div>` : ""}<span class="jp" style="font-size:14.5px;">${fmtU(esc(mockShow(it)))}</span><div style="font-size:12.5px;color:#6b6356;">${esc(unitLabel(it.unit))}${it.ex ? "・"+esc(it.ex) : ""}</div>`
       : it.kind==="v"
       ? `<span class="jp" style="font-weight:700;font-size:16px;">${esc(it.w)}</span> ${it.w!==it.r?`<span class="jp" style="color:#A8631F;">${esc(it.r)}</span>`:""}　${esc(it.m)}`
       : `<span class="jp" style="font-weight:700;">${esc(it.p)}</span>　${esc(it.m)}<div class="jp" style="font-size:12.5px;color:#6b6356;">${esc(it.ex)}</div>`;
@@ -854,7 +921,7 @@
   }
 
   /* ---------- 事件 ---------- */
-  const BACKUP_KEYS = ["S","settings","diag","history","log","last","mockLast","readLast"];
+  const BACKUP_KEYS = ["S","settings","diag","history","log","last","mockLast","readLast","listenLast"];
   root.addEventListener("click", e=>{
     const el = e.target.closest("[data-act]"); if(!el || el.disabled) return;
     const act = el.dataset.act, arg = el.dataset.arg;
@@ -869,6 +936,9 @@
       case "n3quick": startN3Quick(); return;
       case "mock": startMock(); return;
       case "read": startRead(); return;
+      case "listen": startListen(); return;
+      case "lplay": { const q = state.pool[state.idx]; if(q) playListen(ITEMS[q.id], arg==="slow"); return; }
+      case "lscript": state.showScript = !state.showScript; break;
       case "open": state.openUnit = state.openUnit===arg ? null : arg; break;
       case "ovsort": state.ovSort = arg; break;
       case "wsort": state.wrongSort = arg; break;
@@ -890,14 +960,15 @@
         const q = state.pool[state.idx], i = parseInt(arg,10);
         state.sel = i; q.ans = q.options[i]===q.answer;
         record(q, q.ans); persistQuiz();
-        if(state.settings.autoSpeak){ const it = ITEMS[q.id]; if(!it.passage) speak(it.kind==="v" ? it.r : it.kind==="m" ? mockSay(it) : it.q.replace("＿＿＿", it.o[0])); }
+        if(state.settings.autoSpeak){ const it = ITEMS[q.id]; if(!it.passage && !it.listen) speak(it.kind==="v" ? it.r : it.kind==="m" ? mockSay(it) : it.q.replace("＿＿＿", it.o[0])); }
         break;
       }
       case "next":
+        stopListen(); state.showScript = false;
         if(state.idx+1 < state.pool.length){ state.idx++; state.sel = null; state.shown = false; persistQuiz(); }
         else finishRound();
-        render(); window.scrollTo(0,0); return;
-      case "exit": finishRound(); render(); window.scrollTo(0,0); return;
+        render(); window.scrollTo(0,0); autoListen(); return;
+      case "exit": stopListen(); finishRound(); render(); window.scrollTo(0,0); return;
       case "saveSettings": {
         const s = state.settings;
         s.exam = document.getElementById("setExam").value || EXAM_DEFAULT;
