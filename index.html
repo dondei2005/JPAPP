@@ -937,7 +937,16 @@
         <button class="primary-btn" data-act="saveSettings" style="margin-top:10px;">儲存設定</button>
         <button class="toggle-btn" data-act="speak" data-arg="こんにちは。日本語能力試験N2に合格しましょう。" style="width:100%;margin-top:8px;padding:8px 0;">🔊 測試發音</button>
       </div>
-      <div class="section-title">備份／還原</div>
+      <div class="section-title">☁️ Google Drive 雲端進度</div>
+      <div class="section-desc">一台按「上傳」，另一台按「下載」就能接著讀（雲端只放一份，上傳會蓋掉舊的）。</div>
+      <div class="card">
+        ${CLOUD_URL_FIXED ? "" : `<label class="label">雲端網址（Apps Script 的 …/exec）</label><input class="text-input" id="cloudUrl" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(s.cloudUrl||"")}">`}
+        <button class="primary-btn" data-act="cloudUp" style="background:#2f6b4f;">☁️ 上傳進度到 Google Drive</button>
+        <button class="primary-btn" data-act="cloudDown" style="margin-top:8px;background:#a8631f;">⬇️ 從 Google Drive 下載進度</button>
+        ${state.cloudPending ? `<button class="primary-btn" data-act="cloudApply" style="margin-top:8px;background:#b9554a;">確認：用雲端進度覆蓋這台</button>` : ""}
+        ${state.cloudMsg ? `<div style="font-size:12.5px;color:${/^✕/.test(state.cloudMsg)?"#b9554a":"#2f6b4f"};margin-top:8px;white-space:pre-line;">${esc(state.cloudMsg)}</div>` : ""}
+      </div>
+      <div class="section-title">備份／還原（手動）</div>
       <div class="section-desc">學習紀錄存在這支手機的瀏覽器裡。換手機或清除瀏覽器資料前，先按「產生備份碼」複製起來（可以貼到 LINE 或記事本）。</div>
       <div class="card">
         <button class="primary-btn" data-act="export">產生備份碼</button>
@@ -949,6 +958,50 @@
 
   /* ---------- 事件 ---------- */
   const BACKUP_KEYS = ["S","settings","diag","history","log","last","mockLast","readLast","listenLast"];
+  /* ---------- Google Drive 雲端進度（Apps Script 網頁應用程式） ---------- */
+  const CLOUD_URL_FIXED = "";
+  const cloudUrl = () => CLOUD_URL_FIXED || (state.settings.cloudUrl||"").trim();
+  const fmtTime = iso => { try{ return new Date(iso).toLocaleString("zh-TW"); }catch(e){ return iso; } };
+  function backupData(){ const d = {app:"jpapp", v:1, at:new Date().toISOString(), dev:navigator.userAgent.slice(0,60)}; BACKUP_KEYS.forEach(k=>{ d[k] = state[k]; }); return d; }
+  function applyBackup(d){ BACKUP_KEYS.forEach(k=>{ if(d[k]!==undefined){ state[k] = k==="settings" ? Object.assign({}, state.settings, d[k], {cloudUrl: state.settings.cloudUrl||d[k].cloudUrl}) : d[k]; save(k, state[k]); } }); }
+  function cloudGet(cb){
+    const name = "jpCloud_" + Date.now(), sc = document.createElement("script");
+    let done = false;
+    const end = (err, data) => { if(done) return; done = true; delete window[name]; sc.remove(); cb(err, data); };
+    window[name] = data => end(null, data);
+    sc.onerror = () => end("無法連上雲端（網址錯誤或沒有網路）");
+    setTimeout(() => end("連線逾時，請再試一次"), 20000);
+    sc.src = cloudUrl() + (cloudUrl().includes("?")?"&":"?") + "callback=" + name + "&t=" + Date.now();
+    document.body.appendChild(sc);
+  }
+  function cloudMsg(m){ state.cloudMsg = m; if(state.tab==="settings") render(); }
+  function needCloudUrl(){
+    const inp = document.getElementById("cloudUrl");
+    if(inp){ state.settings.cloudUrl = inp.value.trim(); save("settings", state.settings); }
+    if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(cloudUrl())){ cloudMsg("✕ 請先填入 Apps Script 的網頁應用程式網址（…/exec）"); return false; }
+    return true;
+  }
+  function cloudUp(){
+    if(!needCloudUrl()) return;
+    const d = backupData(); state.cloudPending = null; cloudMsg("上傳中…");
+    fetch(cloudUrl(), {method:"POST", mode:"no-cors", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify(d)})
+      .then(() => cloudGet((err, c) => {
+        if(err) return cloudMsg("✕ 上傳後確認失敗：" + err);
+        cloudMsg(c && c.at===d.at ? "✓ 已上傳到 Google Drive（" + fmtTime(d.at) + "）" : "✕ 上傳似乎沒有成功，請再按一次");
+      }))
+      .catch(() => cloudMsg("✕ 上傳失敗，請檢查網路"));
+  }
+  function cloudDown(){
+    if(!needCloudUrl()) return;
+    state.cloudPending = null; cloudMsg("讀取雲端中…");
+    cloudGet((err, c) => {
+      if(err) return cloudMsg("✕ " + err);
+      if(!c || c.app!=="jpapp") return cloudMsg("✕ 雲端還沒有進度，請先在另一台按「上傳」");
+      state.cloudPending = c;
+      const n = Object.keys(c.S||{}).length;
+      cloudMsg("雲端進度：" + fmtTime(c.at) + " 上傳（學過 " + n + " 項）\n確定要用它覆蓋這台的紀錄，請按下方紅色按鈕。");
+    });
+  }
   root.addEventListener("click", e=>{
     const el = e.target.closest("[data-act]"); if(!el || el.disabled) return;
     const act = el.dataset.act, arg = el.dataset.arg;
@@ -1004,6 +1057,12 @@
         s.rate = parseFloat(document.getElementById("setRate").value)||0.9;
         s.autoSpeak = document.getElementById("setAuto").checked;
         save("settings", s); state.msg = "已儲存設定"; break;
+      }
+      case "cloudUp": cloudUp(); return;
+      case "cloudDown": cloudDown(); return;
+      case "cloudApply": {
+        if(state.cloudPending){ applyBackup(state.cloudPending); state.cloudMsg = "✓ 已套用雲端進度（" + fmtTime(state.cloudPending.at) + "）"; state.cloudPending = null; }
+        break;
       }
       case "export": {
         const data = {app:"jpapp", v:1, at:new Date().toISOString()};
